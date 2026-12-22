@@ -98,6 +98,11 @@ Interactive docs: [http://localhost:8010/docs](http://localhost:8010/docs)
 | Leads | GET | `/api/v1/leads` | Paginated lead list with filters |
 | Leads | GET | `/api/v1/leads/{id}` | Single lead |
 | Leads | PATCH | `/api/v1/leads/{id}` | Partial lead update |
+| Call Queue | GET | `/api/v1/call-queue` | Persistent call queue by category |
+| Call Queue | POST | `/api/v1/leads/{id}/call-outcomes` | Record an explicit call outcome |
+| Call Queue | POST | `/api/v1/leads/{id}/reactivate` | Manually return a closed or review lead to prospecting |
+| Call Queue | GET | `/api/v1/call-settings` | Server calling cooldowns and review threshold |
+| Call Queue | PATCH | `/api/v1/call-settings` | Update calling settings |
 | Searches | GET | `/api/v1/searches` | Paginated search history |
 | Searches | POST | `/api/v1/searches` | Queue async search (returns immediately) |
 | Searches | GET | `/api/v1/searches/{id}` | Poll search status |
@@ -138,8 +143,26 @@ List endpoints return:
 ## MongoDB
 
 - Database: `leadfinder` (override with `MONGODB_DATABASE`)
-- Collections: `business_leads`, `search_history`
+- Collections: `business_leads`, `search_history`, `calling_settings`
 - Compatible with existing data from the LeadForge PySide6 desktop app
+
+## Call eligibility
+
+Existing outreach action types are unchanged: `Called`, `Emailed`, `Voicemail`, `Text`, `Follow-Up Scheduled`, `Meeting`, `Other`. Explicit call outcomes are recorded separately through `POST /api/v1/leads/{id}/call-outcomes`.
+
+Supported outcomes: `No Answer`, `Left Voicemail`, `Not Interested`, `Interested`, `Requested Callback`, `Wrong Number`.
+
+Lead responses include UTC call state fields:
+
+- `last_call_attempt_at`, `last_call_outcome`, `last_call_outcome_at`
+- `call_attempt_count`, `consecutive_unanswered_attempts`
+- `next_eligible_call_at`, `phone_valid`, `phone_invalid_reason`
+- `automatic_calling_eligible`, `requires_review`, `callback_pending`
+- `email`, `contact_name`, `call_outcomes`, `call_queue_categories`
+
+`GET /api/v1/call-queue` defaults to `category=Ready to Call`. Other categories: `Never Contacted`, `Eligible for Retry`, `Cooling Down`, `Scheduled Callbacks`, `Requires Review`. Eligibility is calculated from stored timestamps when the queue is fetched. Cooling-down leads include `next_eligible_call_at`. Pass `override_early=true` only for an explicit manual early-call request.
+
+Send a client `outcome_id` so duplicate submissions do not create extra attempts. `Interested` requires a confirmed `email` and accepts optional `contact_name`. Rediscovery does not reset call history, cooldown, or pipeline status.
 
 ## Scoring Rules
 

@@ -21,6 +21,17 @@ from ..models.business import (
     OutreachAction,
     utc_now,
 )
+from ..models.call_eligibility import (
+    CALL_STATE_FIELDS,
+    CallingSettings,
+    apply_call_outcome_to_lead,
+    call_state_updates_from_lead,
+    default_call_state_for_insert,
+    evaluate_call_eligibility,
+    phone_digits,
+    reactivate_lead_for_calling,
+    refresh_phone_validity,
+)
 
 
 COLLECTION_NAME = "business_leads"
@@ -72,6 +83,9 @@ class LeadRepository:
         self.collection.create_index([("has_website", ASCENDING), ("website_type", ASCENDING)])
         self.collection.create_index([("archived", ASCENDING)])
         self.collection.create_index([("search_id", ASCENDING)])
+        self.collection.create_index([("next_eligible_call_at", ASCENDING)])
+        self.collection.create_index([("last_call_outcome", ASCENDING)])
+        self.collection.create_index([("outreach_status", ASCENDING)])
         self._indexes_ready = True
 
     def upsert_business(self, business: Business, search_id: str | None = None) -> Business:
@@ -84,48 +98,51 @@ class LeadRepository:
         contacted = document.pop("contacted", False)
         archived = document.pop("archived", False)
         archived_at = document.pop("archived_at", None)
+        outreach_status = document.pop("outreach_status", "New")
+        next_action = document.pop("next_action", None)
+        follow_up_date = document.pop("follow_up_date", None)
+        outreach_history = document.pop("outreach_history", [])
+        for field_name in CALL_STATE_FIELDS:
+            document.pop(field_name, None)
         document["updated_at"] = utc_now()
 
-        existing = self.collection.find_one(
-            {"dedupe_key": document["dedupe_key"]},
-            {
-                "manual_priority": 1,
-                "priority_score": 1,
-                "notes": 1,
-                "contacted": 1,
-                "outreach_status": 1,
-                "next_action": 1,
-                "follow_up_date": 1,
-                "outreach_history": 1,
-            },
-        )
+        existing = self.collection.find_one({"dedupe_key": document["dedupe_key"]})
+        insert_defaults = {
+            "created_at": created_at,
+            "contacted": contacted,
+            "archived": archived,
+            "archived_at": archived_at,
+            "outreach_status": outreach_status,
+            "next_action": next_action,
+            "follow_up_date": follow_up_date,
+            "outreach_history": outreach_history,
+            **default_call_state_for_insert(business),
+        }
+
         if existing:
             if existing.get("manual_priority"):
                 document["priority_score"] = existing.get("priority_score", document["priority_score"])
                 document["manual_priority"] = True
             if existing.get("notes"):
                 document["notes"] = existing["notes"]
-            if existing.get("contacted"):
-                document["contacted"] = True
-            if existing.get("outreach_status"):
-                document["outreach_status"] = existing["outreach_status"]
-            if existing.get("next_action"):
-                document["next_action"] = existing["next_action"]
-            if existing.get("follow_up_date"):
-                document["follow_up_date"] = existing["follow_up_date"]
-            if existing.get("outreach_history"):
-                document["outreach_history"] = existing["outreach_history"]
+
+            previous_phone = existing.get("phone")
+            incoming_phone = document.get("phone")
+            phone_changed = phone_digits(previous_phone) != phone_digits(incoming_phone)
+            if phone_changed and incoming_phone:
+                refreshed = Business.from_mongo_document(existing)
+                refreshed.phone = incoming_phone
+                refresh_phone_validity(refreshed, previous_phone=previous_phone)
+                document["phone_valid"] = refreshed.phone_valid
+                document["phone_invalid_reason"] = refreshed.phone_invalid_reason
+            elif previous_phone:
+                document["phone"] = previous_phone
 
         saved = self.collection.find_one_and_update(
             {"dedupe_key": document["dedupe_key"]},
             {
                 "$set": document,
-                "$setOnInsert": {
-                    "created_at": created_at,
-                    "contacted": contacted,
-                    "archived": archived,
-                    "archived_at": archived_at,
-                },
+                "$setOnInsert": insert_defaults,
             },
             upsert=True,
             return_document=ReturnDocument.AFTER,
@@ -183,6 +200,24 @@ class LeadRepository:
             updates.setdefault("archived_at", utc_now())
         elif updates.get("archived") is False:
             updates["archived_at"] = None
+
+        if "phone" in updates or "email" in updates or "contact_name" in updates:
+            document = self.collection.find_one({"_id": ObjectId(lead_id)})
+            if document is None:
+                return None
+            lead = Business.from_mongo_document(document)
+            previous_phone = lead.phone
+            if "phone" in updates:
+                lead.phone = updates.get("phone")
+                refresh_phone_validity(lead, previous_phone=previous_phone)
+                updates["phone_valid"] = lead.phone_valid
+                updates["phone_invalid_reason"] = lead.phone_invalid_reason
+            if "email" in updates:
+                email = updates.get("email")
+                updates["email"] = str(email).strip() if email else None
+            if "contact_name" in updates:
+                contact_name = updates.get("contact_name")
+                updates["contact_name"] = str(contact_name).strip() if contact_name else None
 
         if "outreach_status" in updates and "contacted" not in updates:
             document = self.collection.find_one({"_id": ObjectId(lead_id)})
@@ -377,3 +412,109 @@ class LeadRepository:
             query["archived"] = {"$ne": True}
 
         return query
+
+    def find_call_queue_candidates(self) -> list[Business]:
+        """Load non-archived leads for in-memory eligibility evaluation."""
+
+        self.ensure_indexes()
+        cursor = self.collection.find({"archived": {"$ne": True}})
+        return [Business.from_mongo_document(document) for document in cursor]
+
+    def apply_call_outcome(
+        self,
+        lead_id: str,
+        *,
+        outcome: str,
+        outcome_id: str,
+        occurred_at,
+        notes: str = "",
+        email: str | None = None,
+        contact_name: str | None = None,
+        callback_at=None,
+        cooldown_hours: int | None = None,
+        settings: CallingSettings | None = None,
+    ) -> Business | None:
+        self.ensure_indexes()
+        if not ObjectId.is_valid(lead_id):
+            return None
+
+        document = self.collection.find_one({"_id": ObjectId(lead_id)})
+        if not document:
+            return None
+
+        lead = Business.from_mongo_document(document)
+        if outcome_id in lead.call_outcome_ids:
+            return lead
+
+        apply_call_outcome_to_lead(
+            lead,
+            outcome=outcome,
+            outcome_id=outcome_id,
+            occurred_at=occurred_at,
+            notes=notes,
+            email=email,
+            contact_name=contact_name,
+            callback_at=callback_at,
+            cooldown_hours=cooldown_hours,
+            settings=settings,
+        )
+        updates = call_state_updates_from_lead(lead)
+        updated = self.collection.find_one_and_update(
+            {
+                "_id": ObjectId(lead_id),
+                "call_outcome_ids": {"$ne": outcome_id},
+            },
+            {"$set": updates},
+            return_document=ReturnDocument.AFTER,
+        )
+        if updated is None:
+            current = self.collection.find_one({"_id": ObjectId(lead_id)})
+            return Business.from_mongo_document(current) if current else None
+        return Business.from_mongo_document(updated)
+
+    def reactivate_lead(self, lead_id: str) -> Business | None:
+        self.ensure_indexes()
+        if not ObjectId.is_valid(lead_id):
+            return None
+
+        document = self.collection.find_one({"_id": ObjectId(lead_id)})
+        if not document:
+            return None
+
+        lead = reactivate_lead_for_calling(Business.from_mongo_document(document))
+        updates = call_state_updates_from_lead(lead)
+        updated = self.collection.find_one_and_update(
+            {"_id": ObjectId(lead_id)},
+            {"$set": updates},
+            return_document=ReturnDocument.AFTER,
+        )
+        return Business.from_mongo_document(updated) if updated else None
+
+    def persist_computed_eligibility(
+        self,
+        lead: Business,
+        settings: CallingSettings | None = None,
+    ) -> None:
+        """Refresh stored automatic eligibility from current timestamps."""
+
+        if not lead.lead_id or not ObjectId.is_valid(lead.lead_id):
+            return
+        snapshot = evaluate_call_eligibility(lead, settings)
+        stored_eligible = bool(lead.automatic_calling_eligible)
+        stored_review = bool(lead.requires_review)
+        lead.automatic_calling_eligible = snapshot.automatic_calling_eligible
+        lead.requires_review = snapshot.requires_review
+        if (
+            stored_eligible == snapshot.automatic_calling_eligible
+            and stored_review == snapshot.requires_review
+        ):
+            return
+        self.collection.update_one(
+            {"_id": ObjectId(lead.lead_id)},
+            {
+                "$set": {
+                    "automatic_calling_eligible": snapshot.automatic_calling_eligible,
+                    "requires_review": snapshot.requires_review,
+                }
+            },
+        )

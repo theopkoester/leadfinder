@@ -7,6 +7,12 @@ from datetime import datetime
 from pydantic import BaseModel, ConfigDict, Field
 
 from ..models.business import Business, OutreachAction, WebsiteAnalysis
+from ..models.call_eligibility import (
+    CallOutcomeRecord,
+    CallingSettings,
+    evaluate_call_eligibility,
+    phone_looks_valid,
+)
 from .common import format_datetime
 
 
@@ -48,6 +54,18 @@ class OutreachActionUpdateRequest(BaseModel):
     occurred_at: datetime | None = None
 
 
+class CallOutcomeResponse(BaseModel):
+    outcome_id: str
+    outcome: str
+    occurred_at: str | None = None
+    notes: str = ""
+    email: str | None = None
+    contact_name: str | None = None
+    callback_at: str | None = None
+    cooldown_hours: int | None = None
+    next_eligible_call_at: str | None = None
+
+
 class LeadResponse(BaseModel):
     id: str
     business_name: str
@@ -75,6 +93,21 @@ class LeadResponse(BaseModel):
     archived_at: str | None = None
     created_at: str
     updated_at: str
+    email: str | None = None
+    contact_name: str | None = None
+    last_call_attempt_at: str | None = None
+    last_call_outcome: str | None = None
+    last_call_outcome_at: str | None = None
+    call_attempt_count: int = 0
+    consecutive_unanswered_attempts: int = 0
+    next_eligible_call_at: str | None = None
+    phone_valid: bool = True
+    phone_invalid_reason: str | None = None
+    automatic_calling_eligible: bool = False
+    requires_review: bool = False
+    callback_pending: bool = False
+    call_queue_categories: list[str] = Field(default_factory=list)
+    call_outcomes: list[CallOutcomeResponse] = Field(default_factory=list)
 
 
 class LeadUpdateRequest(BaseModel):
@@ -87,6 +120,9 @@ class LeadUpdateRequest(BaseModel):
     next_action: str | None = None
     follow_up_date: datetime | None = None
     archived: bool | None = None
+    phone: str | None = None
+    email: str | None = None
+    contact_name: str | None = None
 
 
 def _website_analysis_to_response(analysis: WebsiteAnalysis | None) -> WebsiteAnalysisResponse | None:
@@ -118,8 +154,29 @@ def _outreach_action_to_response(action: OutreachAction) -> OutreachActionRespon
     )
 
 
-def business_to_response(business: Business) -> LeadResponse:
+def _call_outcome_to_response(record: CallOutcomeRecord) -> CallOutcomeResponse:
+    return CallOutcomeResponse(
+        outcome_id=record.outcome_id,
+        outcome=record.outcome,
+        occurred_at=format_datetime(record.occurred_at),
+        notes=record.notes,
+        email=record.email,
+        contact_name=record.contact_name,
+        callback_at=format_datetime(record.callback_at),
+        cooldown_hours=record.cooldown_hours,
+        next_eligible_call_at=format_datetime(record.next_eligible_call_at),
+    )
+
+
+def business_to_response(
+    business: Business,
+    settings: CallingSettings | None = None,
+) -> LeadResponse:
     analysis = business.website_analysis
+    snapshot = evaluate_call_eligibility(business, settings)
+    phone_valid = snapshot.phone_valid if business.phone_valid is not False else False
+    if business.phone_valid is None:
+        phone_valid = phone_looks_valid(business.phone)
     return LeadResponse(
         id=business.lead_id or "",
         business_name=business.name,
@@ -147,4 +204,23 @@ def business_to_response(business: Business) -> LeadResponse:
         archived_at=format_datetime(business.archived_at),
         created_at=format_datetime(business.created_at) or "",
         updated_at=format_datetime(business.updated_at) or "",
+        email=business.email,
+        contact_name=business.contact_name,
+        last_call_attempt_at=format_datetime(business.last_call_attempt_at),
+        last_call_outcome=business.last_call_outcome,
+        last_call_outcome_at=format_datetime(business.last_call_outcome_at),
+        call_attempt_count=business.call_attempt_count,
+        consecutive_unanswered_attempts=business.consecutive_unanswered_attempts,
+        next_eligible_call_at=format_datetime(snapshot.next_eligible_call_at),
+        phone_valid=phone_valid,
+        phone_invalid_reason=business.phone_invalid_reason,
+        automatic_calling_eligible=snapshot.automatic_calling_eligible,
+        requires_review=snapshot.requires_review,
+        callback_pending=snapshot.callback_pending,
+        call_queue_categories=snapshot.queue_categories,
+        call_outcomes=[
+            _call_outcome_to_response(item)
+            for item in business.call_outcomes
+            if isinstance(item, CallOutcomeRecord)
+        ],
     )

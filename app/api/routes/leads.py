@@ -15,8 +15,9 @@ from ...schemas.lead import (
     OutreachActionUpdateRequest,
     business_to_response,
 )
+from ...services.call_eligibility_service import CallEligibilityService
 from ...services.lead_service import LeadService
-from ..deps import get_lead_service
+from ..deps import get_call_eligibility_service, get_lead_service
 
 router = APIRouter(prefix="/leads", tags=["Leads"])
 
@@ -24,6 +25,7 @@ router = APIRouter(prefix="/leads", tags=["Leads"])
 @router.get("", response_model=PaginatedResponse[LeadResponse])
 def list_leads(
     service: Annotated[LeadService, Depends(get_lead_service)],
+    call_service: Annotated[CallEligibilityService, Depends(get_call_eligibility_service)],
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=25, ge=1, le=100),
     sort_by: str = Query(default="created_at"),
@@ -58,8 +60,9 @@ def list_leads(
         sort_by=sort_by,
         sort_order=sort_order,
     )
+    settings = call_service.get_settings()
     return PaginatedResponse.build(
-        items=[business_to_response(item) for item in result.items],
+        items=[business_to_response(item, settings) for item in result.items],
         total=result.total,
         page=result.page,
         page_size=result.page_size,
@@ -70,11 +73,12 @@ def list_leads(
 def get_lead(
     lead_id: str,
     service: Annotated[LeadService, Depends(get_lead_service)],
+    call_service: Annotated[CallEligibilityService, Depends(get_call_eligibility_service)],
 ) -> LeadResponse:
     lead = service.get_lead(lead_id)
     if lead is None:
         raise HTTPException(status_code=404, detail="Lead not found")
-    return business_to_response(lead)
+    return business_to_response(lead, call_service.get_settings())
 
 
 @router.patch("/{lead_id}", response_model=LeadResponse)
@@ -82,6 +86,7 @@ def update_lead(
     lead_id: str,
     payload: LeadUpdateRequest,
     service: Annotated[LeadService, Depends(get_lead_service)],
+    call_service: Annotated[CallEligibilityService, Depends(get_call_eligibility_service)],
 ) -> LeadResponse:
     if not payload.model_fields_set:
         raise HTTPException(status_code=400, detail="No fields provided for update")
@@ -89,7 +94,7 @@ def update_lead(
     lead = service.update_lead(lead_id, payload)
     if lead is None:
         raise HTTPException(status_code=404, detail="Lead not found")
-    return business_to_response(lead)
+    return business_to_response(lead, call_service.get_settings())
 
 
 @router.post("/{lead_id}/outreach-actions", response_model=LeadResponse)
@@ -97,6 +102,7 @@ def add_outreach_action(
     lead_id: str,
     payload: OutreachActionCreateRequest,
     service: Annotated[LeadService, Depends(get_lead_service)],
+    call_service: Annotated[CallEligibilityService, Depends(get_call_eligibility_service)],
 ) -> LeadResponse:
     lead = service.add_outreach_action(
         lead_id=lead_id,
@@ -107,7 +113,7 @@ def add_outreach_action(
     )
     if lead is None:
         raise HTTPException(status_code=404, detail="Lead not found")
-    return business_to_response(lead)
+    return business_to_response(lead, call_service.get_settings())
 
 
 @router.patch("/{lead_id}/outreach-actions/{action_id}", response_model=LeadResponse)
@@ -116,6 +122,7 @@ def update_outreach_action(
     action_id: str,
     payload: OutreachActionUpdateRequest,
     service: Annotated[LeadService, Depends(get_lead_service)],
+    call_service: Annotated[CallEligibilityService, Depends(get_call_eligibility_service)],
 ) -> LeadResponse:
     if not payload.model_fields_set:
         raise HTTPException(status_code=400, detail="No fields provided for update")
@@ -129,7 +136,7 @@ def update_outreach_action(
     )
     if lead is None:
         raise HTTPException(status_code=404, detail="Lead or outreach action not found")
-    return business_to_response(lead)
+    return business_to_response(lead, call_service.get_settings())
 
 
 @router.delete("/{lead_id}/outreach-actions/{action_id}", response_model=LeadResponse)
@@ -137,8 +144,9 @@ def delete_outreach_action(
     lead_id: str,
     action_id: str,
     service: Annotated[LeadService, Depends(get_lead_service)],
+    call_service: Annotated[CallEligibilityService, Depends(get_call_eligibility_service)],
 ) -> LeadResponse:
     lead = service.delete_outreach_action(lead_id=lead_id, action_id=action_id)
     if lead is None:
         raise HTTPException(status_code=404, detail="Lead or outreach action not found")
-    return business_to_response(lead)
+    return business_to_response(lead, call_service.get_settings())

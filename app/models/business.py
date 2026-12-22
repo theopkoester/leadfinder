@@ -91,7 +91,7 @@ class OutreachAction:
         return cls(
             action_type=data.get("action_type", "Other"),
             notes=data.get("notes", ""),
-            occurred_at=data.get("occurred_at"),
+            occurred_at=_as_utc(data.get("occurred_at")),
             action_id=action_id,
         )
 
@@ -183,6 +183,21 @@ class Business:
     archived_at: datetime | None = None
     created_at: datetime | None = None
     updated_at: datetime | None = None
+    email: str | None = None
+    contact_name: str | None = None
+    last_call_attempt_at: datetime | None = None
+    last_call_outcome: str | None = None
+    last_call_outcome_at: datetime | None = None
+    call_attempt_count: int = 0
+    consecutive_unanswered_attempts: int = 0
+    next_eligible_call_at: datetime | None = None
+    phone_valid: bool | None = None
+    phone_invalid_reason: str | None = None
+    automatic_calling_eligible: bool = False
+    requires_review: bool = False
+    callback_pending: bool = False
+    call_outcomes: list[Any] = field(default_factory=list)
+    call_outcome_ids: list[str] = field(default_factory=list)
 
     @property
     def has_website(self) -> bool:
@@ -258,6 +273,24 @@ class Business:
             "archived_at": self.archived_at,
             "created_at": self.created_at or now,
             "updated_at": now,
+            "email": self.email,
+            "contact_name": self.contact_name,
+            "last_call_attempt_at": self.last_call_attempt_at,
+            "last_call_outcome": self.last_call_outcome,
+            "last_call_outcome_at": self.last_call_outcome_at,
+            "call_attempt_count": self.call_attempt_count,
+            "consecutive_unanswered_attempts": self.consecutive_unanswered_attempts,
+            "next_eligible_call_at": self.next_eligible_call_at,
+            "phone_valid": self.phone_valid,
+            "phone_invalid_reason": self.phone_invalid_reason,
+            "automatic_calling_eligible": self.automatic_calling_eligible,
+            "requires_review": self.requires_review,
+            "callback_pending": self.callback_pending,
+            "call_outcomes": [
+                item.to_dict() if hasattr(item, "to_dict") else item
+                for item in self.call_outcomes
+            ],
+            "call_outcome_ids": list(self.call_outcome_ids),
         }
         if self.search_id:
             from bson import ObjectId
@@ -294,15 +327,34 @@ class Business:
             outreach_status=document.get("outreach_status")
             or ("Contacted" if document.get("contacted") else "New"),
             next_action=document.get("next_action"),
-            follow_up_date=document.get("follow_up_date"),
+            follow_up_date=_as_utc(document.get("follow_up_date")),
             outreach_history=[
                 OutreachAction.from_dict(item, lead_id=lead_id, index=index)
                 for index, item in enumerate(document.get("outreach_history", []))
             ],
             archived=bool(document.get("archived", False)),
-            archived_at=document.get("archived_at"),
-            created_at=document.get("created_at"),
-            updated_at=document.get("updated_at"),
+            archived_at=_as_utc(document.get("archived_at")),
+            created_at=_as_utc(document.get("created_at")),
+            updated_at=_as_utc(document.get("updated_at")),
+            email=document.get("email"),
+            contact_name=document.get("contact_name"),
+            last_call_attempt_at=_as_utc(document.get("last_call_attempt_at")),
+            last_call_outcome=document.get("last_call_outcome"),
+            last_call_outcome_at=_as_utc(document.get("last_call_outcome_at")),
+            call_attempt_count=int(document.get("call_attempt_count") or 0),
+            consecutive_unanswered_attempts=int(
+                document.get("consecutive_unanswered_attempts") or 0
+            ),
+            next_eligible_call_at=_as_utc(document.get("next_eligible_call_at")),
+            phone_valid=document.get("phone_valid"),
+            phone_invalid_reason=document.get("phone_invalid_reason"),
+            automatic_calling_eligible=bool(document.get("automatic_calling_eligible", False)),
+            requires_review=bool(document.get("requires_review", False)),
+            callback_pending=bool(document.get("callback_pending", False)),
+            call_outcomes=_parse_call_outcomes(document.get("call_outcomes")),
+            call_outcome_ids=[
+                str(item) for item in document.get("call_outcome_ids", []) if item
+            ],
         )
 
     def to_csv_row(self) -> dict[str, object]:
@@ -331,9 +383,31 @@ def _phone_digits(value: str | None) -> str:
     return re.sub(r"\D+", "", value or "")
 
 
+def _as_utc(value: datetime | None) -> datetime | None:
+    if value is None or not isinstance(value, datetime):
+        return value
+    if value.tzinfo is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc)
+
+
 def _split_notes(value: str | list[str] | None) -> list[str]:
     if isinstance(value, list):
         return [str(item) for item in value if item]
     if not value:
         return []
     return [note.strip() for note in str(value).split(";") if note.strip()]
+
+
+def _parse_call_outcomes(value: Any) -> list[Any]:
+    from .call_eligibility import CallOutcomeRecord
+
+    if not isinstance(value, list):
+        return []
+    parsed: list[Any] = []
+    for item in value:
+        if isinstance(item, CallOutcomeRecord):
+            parsed.append(item)
+        elif isinstance(item, dict):
+            parsed.append(CallOutcomeRecord.from_dict(item))
+    return parsed
