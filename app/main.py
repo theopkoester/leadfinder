@@ -78,7 +78,12 @@ def build_scrape_parser() -> argparse.ArgumentParser:
     parser.add_argument("--keyword", required=True, help="Business niche, e.g. roofing")
     parser.add_argument("--city", required=True, help="City to search, e.g. Lakeland")
     parser.add_argument("--state", required=True, help="State abbreviation, e.g. FL")
-    parser.add_argument("--limit", type=int, default=60, help="Maximum businesses to fetch")
+    parser.add_argument(
+        "--limit",
+        type=int,
+        default=60,
+        help="Accepted for compatibility. Google searches return every Places result.",
+    )
     parser.add_argument("--output", help="CSV output path")
     parser.add_argument(
         "--api-key",

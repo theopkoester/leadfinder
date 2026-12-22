@@ -42,6 +42,7 @@ class BusinessScraper:
 
     TEXT_SEARCH_URL = "https://places.googleapis.com/v1/places:searchText"
     PAGE_SIZE = 20
+    MAX_PAGE_REQUESTS = 10
     FIELD_MASK = ",".join(
         [
             "places.id",
@@ -70,7 +71,10 @@ class BusinessScraper:
         self.quota_notice: str | None = None
 
     def search(self, keyword: str, city: str, state: str, limit: int = 60) -> list[Business]:
-        """Search Places API (New) and return normalized business records."""
+        """Search Places API (New) and return every unique business Google returns.
+
+        ``limit`` is accepted for caller compatibility and does not cap Google paging.
+        """
 
         self.quota_notice = None
         if not self.api_key:
@@ -79,7 +83,7 @@ class BusinessScraper:
             )
 
         query = self._build_query(keyword=keyword, city=city, state=state)
-        places = self._text_search(query=query, limit=limit)
+        places = self._text_search(query=query)
 
         businesses: list[Business] = []
         seen_place_ids: set[str] = set()
@@ -128,40 +132,49 @@ class BusinessScraper:
             ),
         ]
 
-    def _text_search(self, query: str, limit: int) -> list[dict[str, Any]]:
-        """Fetch Text Search pages until the limit, the last page, or the monthly cap."""
+    def _text_search(self, query: str) -> list[dict[str, Any]]:
+        """Fetch every Text Search page Google will return, up to the safety cap."""
 
         results: list[dict[str, Any]] = []
         page_token: str | None = None
         seen_tokens: set[str] = set()
-        target = max(limit, 0)
+        page_requests = 0
 
-        while len(results) < target:
-            page_size = min(self.PAGE_SIZE, target - len(results))
+        while page_requests < self.MAX_PAGE_REQUESTS:
+            if page_token is not None:
+                if page_token in seen_tokens:
+                    break
+                seen_tokens.add(page_token)
+
             if not self._reserve_page(collected=len(results)):
                 break
 
             try:
                 payload = self._text_search_page(
                     query=query,
-                    page_size=page_size,
+                    page_size=self.PAGE_SIZE,
                     page_token=page_token,
                 )
             except Exception:
                 self._release_page()
                 raise
 
+            page_requests += 1
             page = payload.get("places") or []
             results.extend(page)
 
             next_page_token = payload.get("nextPageToken")
-            if not page or not next_page_token or next_page_token in seen_tokens:
+            if (
+                not page
+                or len(page) < self.PAGE_SIZE
+                or not next_page_token
+                or next_page_token in seen_tokens
+            ):
                 break
 
-            seen_tokens.add(next_page_token)
             page_token = next_page_token
 
-        return results[:target]
+        return results
 
     def _reserve_page(self, collected: int) -> bool:
         """Claim the next page, or stop when the monthly cap is exhausted."""
