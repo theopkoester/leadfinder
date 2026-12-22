@@ -50,7 +50,7 @@ def create_search(
             city=payload.city,
             state=payload.state,
             limit=payload.limit,
-            use_sample_data=payload.use_sample_data,
+            use_sample_data=False,
         )
     )
     if search.search_id is None:

@@ -138,6 +138,7 @@ class BusinessScraper:
         results: list[dict[str, Any]] = []
         page_token: str | None = None
         seen_tokens: set[str] = set()
+        seen_place_ids: set[str] = set()
         page_requests = 0
 
         while page_requests < self.MAX_PAGE_REQUESTS:
@@ -161,12 +162,18 @@ class BusinessScraper:
 
             page_requests += 1
             page = payload.get("places") or []
+            new_unique_count = 0
+            for place in page:
+                place_id = place.get("id")
+                if place_id and place_id not in seen_place_ids:
+                    seen_place_ids.add(place_id)
+                    new_unique_count += 1
             results.extend(page)
 
             next_page_token = payload.get("nextPageToken")
             if (
                 not page
-                or len(page) < self.PAGE_SIZE
+                or new_unique_count == 0
                 or not next_page_token
                 or next_page_token in seen_tokens
             ):

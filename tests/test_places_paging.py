@@ -142,20 +142,24 @@ class PlacesPagingTests(unittest.TestCase):
         self.assertEqual(session.requests[1]["json"]["pageToken"], "token-2")
         self.assertEqual(len(businesses), 23)
 
-    def test_short_page_stops_below_limit(self) -> None:
-        session = FakePlacesSession(
-            [
-                _page(1, 12, "should-not-be-used"),
-                _page(13, 20, "also-unused"),
-            ]
-        )
-        scraper = _scraper(session)
+    def test_short_page_with_token_requests_next_page(self) -> None:
+        for first_page_count in (16, 12, 19):
+            with self.subTest(first_page_count=first_page_count):
+                session = FakePlacesSession(
+                    [
+                        _page(1, first_page_count, "token-2"),
+                        _page(first_page_count + 1, 5),
+                    ]
+                )
+                scraper = _scraper(session)
 
-        businesses = scraper.search("roofing", "Lakeland", "FL", limit=60)
+                businesses = scraper.search("roofing", "Lakeland", "FL", limit=60)
 
-        self.assertEqual(len(businesses), 12)
-        self.assertEqual(len(session.requests), 1)
-        self.assertEqual(session.requests[0]["json"]["pageSize"], 20)
+                self.assertEqual(len(session.requests), 2)
+                self.assertEqual(session.requests[0]["json"]["pageSize"], 20)
+                self.assertEqual(session.requests[1]["json"]["pageToken"], "token-2")
+                self.assertEqual(len(businesses), first_page_count + 5)
+                self.assertEqual(businesses[-1].source_id, f"place-{first_page_count + 5}")
 
     def test_search_continues_past_sixty(self) -> None:
         session = FakePlacesSession(
@@ -202,6 +206,22 @@ class PlacesPagingTests(unittest.TestCase):
 
         self.assertEqual(len(businesses), 20)
         self.assertEqual(len(session.requests), 1)
+
+    def test_page_with_no_new_unique_businesses_stops_further_requests(self) -> None:
+        session = FakePlacesSession(
+            [
+                _page(1, 16, "token-2"),
+                _page(1, 16, "token-3"),
+                _page(17, 20, "token-4"),
+            ]
+        )
+        scraper = _scraper(session)
+
+        businesses = scraper.search("roofing", "Lakeland", "FL")
+
+        self.assertEqual(len(businesses), 16)
+        self.assertEqual(len(session.requests), 2)
+        self.assertEqual(session.requests[1]["json"]["pageToken"], "token-2")
 
     def test_repeated_token_stops_further_requests(self) -> None:
         session = FakePlacesSession(

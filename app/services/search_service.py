@@ -107,11 +107,6 @@ class SearchService:
         city = search.city.strip()
         state = search.state.strip().upper()
 
-        if search.use_sample_data:
-            if hasattr(self.scraper, "quota_notice"):
-                self.scraper.quota_notice = None
-            return self.scraper.sample_businesses(keyword=keyword, city=city, state=state)
-
         try:
             return self.scraper.search(
                 keyword=keyword,
