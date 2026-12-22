@@ -64,11 +64,11 @@ Legacy scrape invocation (still supported):
 python -m app.main --keyword roofing --city Lakeland --state FL --sample --output exports/sample_lakeland_roofing_leads.csv
 ```
 
-Real Google Places search:
+Real Google Places search (returns every unique business Google provides):
 
 ```bash
 export GOOGLE_PLACES_API_KEY="your-api-key"
-python -m app.main scrape --keyword roofing --city Lakeland --state FL --limit 20
+python -m app.main scrape --keyword roofing --city Lakeland --state FL
 ```
 
 ## FastAPI Server
